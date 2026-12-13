@@ -35,6 +35,7 @@ class SaviourAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var fakeOverlayView: View? = null
     private val cornerTapTimestamps = ArrayDeque<Long>()
+    private var lastTriggerElapsedMs = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -47,16 +48,19 @@ class SaviourAccessibilityService : AccessibilityService() {
         if (!repo.isProtectionEnabled() || !repo.isFakeShutdownEnabled()) return
         if (repo.isFakeShutdownActive()) return
 
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTriggerElapsedMs < TRIGGER_COOLDOWN_MS) return
+
         val pkgName = event.packageName?.toString() ?: ""
         val clsName = event.className?.toString() ?: ""
 
-        // Inspect SystemUI or GlobalActions power dialog for Power Off / Restart menu
         if (pkgName.contains("systemui", ignoreCase = true) ||
             pkgName == "android" ||
             clsName.contains("GlobalActions", ignoreCase = true)
         ) {
             val rootNode = rootInActiveWindow ?: event.source ?: return
-            if (containsPowerMenuKeywords(rootNode)) {
+            if (containsPowerMenuKeywords(rootNode, 0)) {
+                lastTriggerElapsedMs = now
                 interceptPowerMenuAndTriggerFakeShutdown()
             }
         }
@@ -66,36 +70,32 @@ class SaviourAccessibilityService : AccessibilityService() {
         if (event == null) return false
         val repo = SaviourRepository(this)
         if (repo.isFakeShutdownActive()) {
-            // Swallow volume and navigation keys while in Fake Switch-Off mode so phone appears dead
             return true
         }
         return super.onKeyEvent(event)
     }
 
-    private fun containsPowerMenuKeywords(node: AccessibilityNodeInfo?): Boolean {
-        if (node == null) return false
-        val powerKeywords = listOf(
+    private fun containsPowerMenuKeywords(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+        if (node == null || depth > 12) return false
+        val strictPowerKeywords = listOf(
             "power off",
             "shut down",
             "switch off",
             "slide to power off",
-            "tap to power off",
-            "emergency call",
-            "restart",
-            "reboot"
+            "tap to power off"
         )
 
-        val text = node.text?.toString()?.lowercase() ?: ""
-        val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+        val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
 
-        // Require at least one explicit power-off phrase in SystemUI dialog
-        if (powerKeywords.any { keyword -> text == keyword || desc == keyword || text.contains("power off") || desc.contains("power off") }) {
+        if (strictPowerKeywords.any { kw -> text == kw || desc == kw || text.contains(kw) || desc.contains(kw) }) {
             return true
         }
 
-        for (i in 0 until node.childCount) {
+        val count = node.childCount.coerceAtMost(40)
+        for (i in 0 until count) {
             val child = node.getChild(i) ?: continue
-            if (containsPowerMenuKeywords(child)) return true
+            if (containsPowerMenuKeywords(child, depth + 1)) return true
         }
         return false
     }
@@ -105,23 +105,17 @@ class SaviourAccessibilityService : AccessibilityService() {
         if (repo.isFakeShutdownActive()) return
         repo.setFakeShutdownActive(true)
 
-        // 1. Dismiss the real system power menu immediately
         performGlobalAction(GLOBAL_ACTION_BACK)
         performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
 
-        // 2. Display Realistic Fake Switch-Off Screen (Window Overlay or Fullscreen Activity fallback)
         mainHandler.post {
             if (Settings.canDrawOverlays(this)) {
                 showFakeShutdownOverlay()
             } else {
-                val intent = Intent(this, FakeShutdownActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                }
-                startActivity(intent)
+                launchFallbackActivity()
             }
         }
 
-        // 3. Silently turn on Mobile Data & GPS and send emergency live location SMS to saved contacts
         SosLocationAndSmsManager.triggerEmergencySos(
             context = this,
             reason = "Unauthorized Switch-Off Attempt (Fake Shutdown Active)",
@@ -129,16 +123,27 @@ class SaviourAccessibilityService : AccessibilityService() {
         )
     }
 
+    private fun launchFallbackActivity() {
+        try {
+            val intent = Intent(this, FakeShutdownActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            SaviourRepository(this).setFakeShutdownActive(false)
+        }
+    }
+
     fun showFakeShutdownOverlay() {
         if (fakeOverlayView != null) return
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val unlockCornerPx = 110f * resources.displayMetrics.density
 
         val rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             keepScreenOn = true
         }
 
-        // Center "Shutting down..." spinner container shown for the first 2.5 seconds
         val shuttingDownBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -163,10 +168,9 @@ class SaviourAccessibilityService : AccessibilityService() {
         )
         rootLayout.addView(shuttingDownBox, centerParams)
 
-        // Secret owner unlock: Tap top-left corner 5 times rapidly within 2.5 seconds to exit Fake Shutdown
         rootLayout.setOnTouchListener { _, motionEvent ->
             if (motionEvent.action == MotionEvent.ACTION_DOWN) {
-                if (motionEvent.x < 260f && motionEvent.y < 260f) {
+                if (motionEvent.x < unlockCornerPx && motionEvent.y < unlockCornerPx) {
                     val now = SystemClock.elapsedRealtime()
                     cornerTapTimestamps.addLast(now)
                     while (cornerTapTimestamps.isNotEmpty() && now - cornerTapTimestamps.first() > 2500L) {
@@ -188,6 +192,7 @@ class SaviourAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        @Suppress("DEPRECATION")
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -210,12 +215,15 @@ class SaviourAccessibilityService : AccessibilityService() {
             wm.addView(rootLayout, params)
             fakeOverlayView = rootLayout
 
-            // Realistic shutdown vibration after 2.4 seconds, then pitch-black dead screen
             mainHandler.postDelayed({
-                shuttingDownBox.visibility = View.GONE
-                vibrateShortShutdownPulse()
+                if (fakeOverlayView === rootLayout) {
+                    shuttingDownBox.visibility = View.GONE
+                    vibrateShortShutdownPulse()
+                }
             }, 2400L)
         } catch (_: Exception) {
+            fakeOverlayView = null
+            launchFallbackActivity()
         }
     }
 
@@ -231,10 +239,6 @@ class SaviourAccessibilityService : AccessibilityService() {
         fakeOverlayView = null
     }
 
-    /**
-     * Fallback helper that opens Quick Settings briefly and clicks Location / Mobile Data tiles
-     * if WRITE_SECURE_SETTINGS was not granted via ADB.
-     */
     fun autoEnableQuickSettingsTiles(needGps: Boolean, needData: Boolean) {
         if (!needGps && !needData) return
         performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
@@ -242,10 +246,10 @@ class SaviourAccessibilityService : AccessibilityService() {
             val root = rootInActiveWindow
             if (root != null) {
                 if (needGps) {
-                    clickTileByKeywords(root, listOf("Location", "GPS"))
+                    clickTileByKeywords(root, listOf("Location", "GPS"), 0)
                 }
                 if (needData) {
-                    clickTileByKeywords(root, listOf("Mobile data", "Data network", "Internet"))
+                    clickTileByKeywords(root, listOf("Mobile data", "Data network", "Internet"), 0)
                 }
             }
             mainHandler.postDelayed({
@@ -254,8 +258,8 @@ class SaviourAccessibilityService : AccessibilityService() {
         }, 650L)
     }
 
-    private fun clickTileByKeywords(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
-        if (node == null) return false
+    private fun clickTileByKeywords(node: AccessibilityNodeInfo?, keywords: List<String>, depth: Int): Boolean {
+        if (node == null || depth > 12) return false
         val text = node.text?.toString() ?: ""
         val desc = node.contentDescription?.toString() ?: ""
         if (keywords.any { kw -> text.contains(kw, ignoreCase = true) || desc.contains(kw, ignoreCase = true) }) {
@@ -268,8 +272,9 @@ class SaviourAccessibilityService : AccessibilityService() {
                 return true
             }
         }
-        for (i in 0 until node.childCount) {
-            if (clickTileByKeywords(node.getChild(i), keywords)) return true
+        val count = node.childCount.coerceAtMost(40)
+        for (i in 0 until count) {
+            if (clickTileByKeywords(node.getChild(i), keywords, depth + 1)) return true
         }
         return false
     }
@@ -291,6 +296,8 @@ class SaviourAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        dismissFakeShutdownOverlay()
         if (instance == this) {
             instance = null
         }
@@ -298,6 +305,8 @@ class SaviourAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val TRIGGER_COOLDOWN_MS = 10_000L
+
         @Volatile
         var instance: SaviourAccessibilityService? = null
             private set

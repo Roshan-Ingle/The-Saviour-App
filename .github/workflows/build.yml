@@ -29,12 +29,12 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
+      - name: Build Debug & Release APKs
         run: |
           if [ -f "TheSaviour/settings.gradle.kts" ]; then
             cd TheSaviour
           fi
-          gradle assembleDebug --stacktrace
+          gradle assembleDebug assembleRelease --stacktrace
 
       - name: Publish Direct APK to Repo Releases Folder
         run: |
@@ -49,8 +49,21 @@ jobs:
             git push || true
           fi
 
+      - name: Publish GitHub Release v1.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RELEASE_APK=$(find . -name "app-release.apk" | head -n 1)
+          cp "$RELEASE_APK" The-Saviour.apk
+          gh release delete v1.1.0 --yes --cleanup-tag || true
+          gh release create v1.1.0 The-Saviour.apk \
+            --title "The Saviour v1.1.0" \
+            --notes "Stability & security release: fixes Android 14/15 foreground service startup crash, removes false-positive lockscreen triggers, adds 10s GPS timeout fallback, live SOS status updates, phone number validation, and overlay cleanup guards."
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: The-Saviour-APK
-          path: "**/app/build/outputs/apk/debug/app-debug.apk"
+          path: |
+            **/app/build/outputs/apk/release/app-release.apk
+            **/app/build/outputs/apk/debug/app-debug.apk

@@ -1,8 +1,12 @@
 package com.roshan.thesaviour.ui
 
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -30,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roshan.thesaviour.data.SaviourRepository
@@ -40,6 +45,12 @@ class FakeShutdownActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+
+        @Suppress("DEPRECATION")
         window.addFlags(
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_FULLSCREEN
@@ -55,6 +66,7 @@ class FakeShutdownActivity : ComponentActivity() {
             var isShuttingDownAnim by remember { mutableStateOf(true) }
             var tapCount by remember { mutableIntStateOf(0) }
             var firstTapTime by remember { mutableLongStateOf(0L) }
+            val unlockCornerPx = with(LocalDensity.current) { 120.dp.toPx() }
 
             BackHandler(enabled = true) {
                 // Block back button during fake switch-off
@@ -63,6 +75,7 @@ class FakeShutdownActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 delay(2400L)
                 isShuttingDownAnim = false
+                vibrateShortPulse()
             }
 
             Box(
@@ -71,8 +84,7 @@ class FakeShutdownActivity : ComponentActivity() {
                     .background(Color.Black)
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
-                            // Secret owner exit: 5 taps in top-left corner within 2.5 seconds
-                            if (offset.x < 300f && offset.y < 300f) {
+                            if (offset.x < unlockCornerPx && offset.y < unlockCornerPx) {
                                 val now = SystemClock.elapsedRealtime()
                                 if (now - firstTapTime > 2500L) {
                                     tapCount = 1
@@ -104,6 +116,25 @@ class FakeShutdownActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onDestroy() {
+        SaviourRepository(this).setFakeShutdownActive(false)
+        super.onDestroy()
+    }
+
+    private fun vibrateShortPulse() {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            vibrator.vibrate(VibrationEffect.createOneShot(160L, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
         }
     }
 

@@ -17,10 +17,10 @@ In an emergency or theft scenario, unlocking a phone to call for help or prevent
 
 ## Key Features
 
-- **Triple Power Button SOS (`SaviourForegroundService`)**: Pressing the power button 3 times within 2.4 seconds triggers an emergency alert. The app enables GPS/mobile data (where permitted), retrieves the live coordinates using `FusedLocationProviderClient` with a `LocationManager` fallback, and sends an SMS containing a Google Maps link and current battery level to all saved emergency contacts.
+- **Triple Power Button SOS (`SaviourForegroundService`)**: Pressing the power button 3 times within 2.4 seconds triggers an emergency alert. The app enables GPS/mobile data (where permitted), retrieves the live coordinates using `FusedLocationProviderClient` with a 10-second timeout fallback to `LocationManager`, and sends an SMS containing a Google Maps link and current battery level to all saved emergency contacts.
 - **Fake Switch-Off Protection (`SaviourAccessibilityService` + `FakeShutdownActivity`)**: Intercepts the system power-off menu, dismisses the real shutdown dialog, plays a realistic "Shutting down..." animation with vibration, and locks the display into a pitch-black screen while secretly dispatching location SOS alerts in the background.
 - **Secret Owner Unlock**: Rapidly tap the **top-left corner 5 times** to exit the fake shutdown screen and return to normal use.
-- **Emergency Contacts Manager (`SaviourRepository`)**: Add, view, and manage trusted emergency contacts directly from the Material 3 dashboard.
+- **Emergency Contacts Manager (`SaviourRepository`)**: Add, validate, view, and manage trusted emergency contacts directly from the Material 3 dashboard with live SOS status updates.
 - **Boot Persistence (`BootCompletedReceiver`)**: Automatically restarts background protection after the device reboots.
 
 ## Tech Stack
@@ -29,14 +29,14 @@ In an emergency or theft scenario, unlocking a phone to call for help or prevent
 - **UI**: Jetpack Compose with Material 3 (`androidx.compose:compose-bom:2024.10.01`)
 - **Concurrency**: Kotlin Coroutines (`kotlinx-coroutines-android`)
 - **Location & Messaging**: Google Play Services Location (`21.3.0`), Android `LocationManager`, Android `SmsManager`
-- **System Integration**: Foreground Services, Accessibility Service, Broadcast Receivers
+- **System Integration**: Foreground Services (`specialUse` + `location`), Accessibility Service, Broadcast Receivers
 - **SDK Support**: `minSdk 26` (Android 8.0) to `targetSdk 35` (Android 15)
 
 ## Project Structure
 
 ```text
 The-Saviour-App/
-├── .github/workflows/build.yml                 # Automated Gradle CI build
+├── .github/workflows/build.yml                 # Automated Gradle CI & Release build
 ├── dist-apk/The-Saviour-debug.apk              # Prebuilt debug APK
 └── app/src/main/java/com/roshan/thesaviour/
     ├── MainActivity.kt                         # Material 3 dashboard & permission setup
@@ -57,8 +57,8 @@ The-Saviour-App/
 
 ## Setup & Installation
 
-### Option 1: Install Prebuilt APK
-1. Download `dist-apk/The-Saviour-debug.apk` from this repository.
+### Option 1: Install Prebuilt APK (Recommended)
+1. Download the latest `The-Saviour.apk` (v1.1.0) from [GitHub Releases](https://github.com/Roshan-Ingle/The-Saviour-App/releases/latest).
 2. Install it on an Android 8.0+ device.
 3. Open the app, add at least one emergency contact, and grant Location, SMS, Notification, Overlay, and Accessibility permissions.
 
@@ -66,7 +66,7 @@ The-Saviour-App/
 ```bash
 git clone https://github.com/Roshan-Ingle/The-Saviour-App.git
 cd The-Saviour-App
-./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 You can also trigger the **Build The Saviour APK** workflow in the GitHub **Actions** tab and download the compiled APK from the workflow artifacts.
 
@@ -74,7 +74,7 @@ You can also trigger the **Build The Saviour APK** workflow in the GitHub **Acti
 To allow the app to toggle location settings silently without tapping Quick Settings tiles, grant `WRITE_SECURE_SETTINGS` once via ADB:
 
 ```bash
-adb shell pm grant com.roshan.thesaviour.debug android.permission.WRITE_SECURE_SETTINGS
+adb shell pm grant com.roshan.thesaviour android.permission.WRITE_SECURE_SETTINGS
 ```
 
 ## Author

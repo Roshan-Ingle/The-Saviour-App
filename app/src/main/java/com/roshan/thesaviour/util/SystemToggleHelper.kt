@@ -11,10 +11,6 @@ import com.roshan.thesaviour.service.SaviourAccessibilityService
 
 object SystemToggleHelper {
 
-    /**
-     * Attempts to force-enable GPS (High Accuracy Location) and Mobile Data / Network connectivity
-     * immediately when Triple Power Button SOS or Fake Switch-Off is triggered.
-     */
     fun ensureDataAndGpsEnabled(context: Context): String {
         val results = mutableListOf<String>()
 
@@ -24,8 +20,6 @@ object SystemToggleHelper {
         val dataEnabled = enableMobileData(context)
         results.add(if (dataEnabled) "Data: ON" else "Data: Requested via Quick Settings")
 
-        // If either GPS or Mobile Data is still off, instruct our AccessibilityService
-        // to auto-toggle Quick Settings tiles silently in the background.
         if (!isLocationEnabled(context) || !isNetworkConnected(context)) {
             SaviourAccessibilityService.instance?.autoEnableQuickSettingsTiles(
                 needGps = !isLocationEnabled(context),
@@ -41,6 +35,7 @@ object SystemToggleHelper {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             lm.isLocationEnabled
         } else {
+            @Suppress("DEPRECATION")
             lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
                 lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
         }
@@ -75,9 +70,10 @@ object SystemToggleHelper {
         if (isNetworkConnected(context)) return true
         return try {
             Settings.Global.putInt(context.contentResolver, "mobile_data", 1)
-            Runtime.getRuntime().exec("svc data enable")
-            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            wifiManager?.isWifiEnabled = true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                wifiManager?.isWifiEnabled = true
+            }
             isNetworkConnected(context)
         } catch (_: Exception) {
             false

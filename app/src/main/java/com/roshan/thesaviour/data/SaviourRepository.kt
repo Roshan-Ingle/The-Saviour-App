@@ -1,8 +1,10 @@
 package com.roshan.thesaviour.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class EmergencyContact(
     val id: String,
@@ -12,6 +14,20 @@ data class EmergencyContact(
 
 class SaviourRepository(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun registerStatusListener(onStatusChanged: (String) -> Unit): SharedPreferences.OnSharedPreferenceChangeListener {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_LAST_SOS_STATUS) {
+                onStatusChanged(getLastSosStatus())
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return listener
+    }
+
+    fun unregisterStatusListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
 
     fun isProtectionEnabled(): Boolean = prefs.getBoolean(KEY_PROTECTION_ENABLED, true)
 
@@ -50,26 +66,38 @@ class SaviourRepository(context: Context) {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                list.add(
-                    EmergencyContact(
-                        id = obj.optString("id", i.toString()),
-                        name = obj.optString("name", "Emergency"),
-                        phone = obj.optString("phone", "")
+                val phone = obj.optString("phone", "").trim()
+                if (phone.isNotEmpty()) {
+                    list.add(
+                        EmergencyContact(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            name = obj.optString("name", "Emergency"),
+                            phone = phone
+                        )
                     )
-                )
+                }
             }
         } catch (_: Exception) {
         }
         return list
     }
 
+    fun hasContactWithPhone(phone: String): Boolean {
+        val targetDigits = normalizeDigits(phone)
+        if (targetDigits.isEmpty()) return false
+        return getContacts().any { normalizeDigits(it.phone) == targetDigits }
+    }
+
     fun addContact(name: String, phone: String): List<EmergencyContact> {
         val cleanedPhone = phone.trim()
         val cleanedName = name.trim().ifEmpty { "Emergency Contact" }
         val updated = getContacts().toMutableList()
+        if (updated.any { normalizeDigits(it.phone) == normalizeDigits(cleanedPhone) }) {
+            return updated
+        }
         updated.add(
             EmergencyContact(
-                id = System.currentTimeMillis().toString(),
+                id = UUID.randomUUID().toString(),
                 name = cleanedName,
                 phone = cleanedPhone
             )
@@ -105,5 +133,7 @@ class SaviourRepository(context: Context) {
         private const val KEY_SECRET_PIN = "secret_pin"
         private const val KEY_CONTACTS_JSON = "contacts_json"
         private const val KEY_LAST_SOS_STATUS = "last_sos_status"
+
+        fun normalizeDigits(phone: String): String = phone.filter { it.isDigit() }
     }
 }

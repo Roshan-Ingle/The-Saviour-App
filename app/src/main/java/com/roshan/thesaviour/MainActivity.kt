@@ -127,6 +127,13 @@ fun SaviourHomeScreen() {
         }
     }
 
+    DisposableEffect(repository) {
+        val listener = repository.registerStatusListener { updatedStatus ->
+            lastStatus = updatedStatus
+        }
+        onDispose { repository.unregisterStatusListener(listener) }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -192,6 +199,11 @@ fun SaviourHomeScreen() {
         ) {
             // 1. Master Protection Card
             item {
+                val cardContentColor = if (isProtectionOn) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(
@@ -209,25 +221,31 @@ fun SaviourHomeScreen() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Security,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    tint = cardContentColor
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
                                         text = if (isProtectionOn) "Saviour Guard Active" else "Protection Paused",
                                         style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        color = cardContentColor
                                     )
                                     Text(
                                         text = "3x Power Button Tap -> Auto Data + GPS + SMS",
-                                        style = MaterialTheme.typography.bodySmall
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cardContentColor
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Switch(
                                 checked = isProtectionOn,
                                 onCheckedChange = { enabled ->
@@ -247,7 +265,7 @@ fun SaviourHomeScreen() {
                         Text(
                             text = "Status: $lastStatus",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = cardContentColor
                         )
                     }
                 }
@@ -291,6 +309,7 @@ fun SaviourHomeScreen() {
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Switch(
                                 checked = isFakeShutdownOn,
                                 onCheckedChange = {
@@ -376,7 +395,7 @@ fun SaviourHomeScreen() {
 
                         SetupItemRow(
                             title = "1. Location, SMS & Notification Permissions",
-                            subtitle = if (hasRuntimePermissions) "Granted & Ready" else "Required to send live GPS SMS",
+                            subtitle = if (hasRuntimePermissions) "Granted & Ready" else "Required to send live GPS SMS & alerts",
                             isDone = hasRuntimePermissions,
                             buttonText = "Grant",
                             onClick = {
@@ -399,11 +418,19 @@ fun SaviourHomeScreen() {
                             isDone = hasOverlayPermission,
                             buttonText = "Enable",
                             onClick = {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                                context.startActivity(intent)
+                                try {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        "Open Settings -> Apps -> Special app access -> Display over other apps",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             }
                         )
 
@@ -417,7 +444,15 @@ fun SaviourHomeScreen() {
                             isDone = hasAccessibilityEnabled,
                             buttonText = "Activate",
                             onClick = {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                } catch (_: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        "Open Settings -> Accessibility -> The Saviour",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             }
                         )
                     }
@@ -497,6 +532,7 @@ fun SaviourHomeScreen() {
 
     if (showAddContactDialog) {
         AddEmergencyContactDialog(
+            existingContacts = contacts,
             onDismiss = { showAddContactDialog = false },
             onSave = { name, phone ->
                 contacts = repository.addContact(name, phone)
@@ -567,7 +603,10 @@ private fun ContactCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
                     imageVector = Icons.Default.Person,
                     contentDescription = null,
@@ -600,11 +639,15 @@ private fun ContactCard(
 
 @Composable
 private fun AddEmergencyContactDialog(
+    existingContacts: List<EmergencyContact>,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val phonePattern = remember { Regex("^[+0-9\\s\\-()]+$") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -620,9 +663,14 @@ private fun AddEmergencyContactDialog(
                 )
                 OutlinedTextField(
                     value = phone,
-                    onValueChange = { phone = it },
+                    onValueChange = {
+                        phone = it
+                        errorMessage = null
+                    },
                     label = { Text("Mobile Number (with +91 or 10 digits)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    isError = errorMessage != null,
+                    supportingText = errorMessage?.let { msg -> { Text(msg) } },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -631,8 +679,18 @@ private fun AddEmergencyContactDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (phone.isNotBlank()) {
-                        onSave(name, phone)
+                    val trimmed = phone.trim()
+                    val digits = SaviourRepository.normalizeDigits(trimmed)
+                    when {
+                        trimmed.isEmpty() || !phonePattern.matches(trimmed) || digits.length < 7 -> {
+                            errorMessage = "Enter a valid phone number (at least 7 digits)"
+                        }
+                        existingContacts.any { SaviourRepository.normalizeDigits(it.phone) == digits } -> {
+                            errorMessage = "This number is already saved"
+                        }
+                        else -> {
+                            onSave(name, trimmed)
+                        }
                     }
                 },
                 enabled = phone.isNotBlank()
@@ -657,5 +715,13 @@ private fun checkRuntimePermissions(context: android.content.Context): Boolean {
         context,
         Manifest.permission.SEND_SMS
     ) == PackageManager.PERMISSION_GRANTED
-    return fineLoc && sms
+    val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    return fineLoc && sms && notifications
 }

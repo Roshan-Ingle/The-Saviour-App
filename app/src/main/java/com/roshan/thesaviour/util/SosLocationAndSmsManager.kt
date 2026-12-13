@@ -11,6 +11,9 @@ import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -23,8 +26,15 @@ import com.roshan.thesaviour.data.SaviourRepository
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 object SosLocationAndSmsManager {
+
+    private const val AUTO_SOS_COOLDOWN_MS = 5_000L
+    private const val GPS_TIMEOUT_MS = 10_000L
+
+    @Volatile
+    private var lastAutoTriggerElapsedMs = 0L
 
     @SuppressLint("MissingPermission")
     fun triggerEmergencySos(
@@ -35,7 +45,15 @@ object SosLocationAndSmsManager {
         val appContext = context.applicationContext
         val repository = SaviourRepository(appContext)
 
-        // Step 1: Turn on Mobile Data & GPS
+        val isManual = reason.contains("Manual", ignoreCase = true)
+        val now = SystemClock.elapsedRealtime()
+        if (!isManual && now - lastAutoTriggerElapsedMs < AUTO_SOS_COOLDOWN_MS) {
+            return
+        }
+        if (!isManual) {
+            lastAutoTriggerElapsedMs = now
+        }
+
         val toggleSummary = SystemToggleHelper.ensureDataAndGpsEnabled(appContext)
 
         if (!silentVibrate) {
@@ -66,29 +84,48 @@ object SosLocationAndSmsManager {
             return
         }
 
-        // Step 2: Immediately check last known location so an instant alert goes out if needed,
-        // and simultaneously request fresh high-accuracy GPS coordinates.
         val fusedClient = LocationServices.getFusedLocationProviderClient(appContext)
         val tokenSource = CancellationTokenSource()
+        val smsDispatched = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
 
-        fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token)
-            .addOnSuccessListener { location: Location? ->
-                val resolvedLocation = location ?: getBestLastKnownLocation(appContext)
+        val timeoutRunnable = Runnable {
+            if (smsDispatched.compareAndSet(false, true)) {
+                tokenSource.cancel()
                 sendSmsToAll(
                     context = appContext,
                     reason = reason,
-                    location = resolvedLocation,
-                    extraNote = toggleSummary
+                    location = getBestLastKnownLocation(appContext),
+                    extraNote = "$toggleSummary | GPS timeout fallback"
                 )
             }
-            .addOnFailureListener {
-                fetchFromPlatformLocationManager(appContext) { fallbackLoc ->
+        }
+        mainHandler.postDelayed(timeoutRunnable, GPS_TIMEOUT_MS)
+
+        fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token)
+            .addOnSuccessListener { location: Location? ->
+                if (smsDispatched.compareAndSet(false, true)) {
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    val resolvedLocation = location ?: getBestLastKnownLocation(appContext)
                     sendSmsToAll(
                         context = appContext,
                         reason = reason,
-                        location = fallbackLoc,
+                        location = resolvedLocation,
                         extraNote = toggleSummary
                     )
+                }
+            }
+            .addOnFailureListener {
+                fetchFromPlatformLocationManager(appContext) { fallbackLoc ->
+                    if (smsDispatched.compareAndSet(false, true)) {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        sendSmsToAll(
+                            context = appContext,
+                            reason = reason,
+                            location = fallbackLoc,
+                            extraNote = toggleSummary
+                        )
+                    }
                 }
             }
     }
@@ -110,12 +147,16 @@ object SosLocationAndSmsManager {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            lm.getCurrentLocation(
-                provider,
-                CancellationSignal(),
-                context.mainExecutor
-            ) { loc ->
-                onResult(loc ?: getBestLastKnownLocation(context))
+            try {
+                lm.getCurrentLocation(
+                    provider,
+                    CancellationSignal(),
+                    context.mainExecutor
+                ) { loc ->
+                    onResult(loc ?: getBestLastKnownLocation(context))
+                }
+            } catch (_: Exception) {
+                onResult(getBestLastKnownLocation(context))
             }
         } else {
             onResult(getBestLastKnownLocation(context))
@@ -163,7 +204,7 @@ object SosLocationAndSmsManager {
         val mapsLink = if (location != null) {
             "https://maps.google.com/?q=${location.latitude},${location.longitude}"
         } else {
-            "GPS locking... (Last tower/network active)"
+            "GPS unavailable (Last tower/network active)"
         }
 
         val message = buildString {
@@ -181,11 +222,17 @@ object SosLocationAndSmsManager {
             return
         }
 
-        val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val smsManager: SmsManager? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(SmsManager::class.java)
+                ?: @Suppress("DEPRECATION") SmsManager.getDefault()
         } else {
             @Suppress("DEPRECATION")
             SmsManager.getDefault()
+        }
+
+        if (smsManager == null) {
+            repository.setLastSosStatus("SMS service unavailable on this device")
+            return
         }
 
         var sentCount = 0
